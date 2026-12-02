@@ -179,13 +179,15 @@ function bindChrome(){
 
 function renderNav(){
   const mods=S.boot.modules.filter(m=>m.available);
-  const core=[['dashboard','Dashboard','dashboard'],['clients','Clients','folder'],['revenue','Revenue & Margin','chart'],['resources','Resources','user'],['skills','Skills','sliders'],['spocs','SPOCs','chat'],['monthlyClosures','Monthly Closures','calendar']];
+  const core=[['dashboard','Dashboard','dashboard'],['resourceManagement','Resource Management','user'],['clients','Clients','folder'],['revenue','Revenue & Margin','chart'],['submissions','Submissions','doc'],['activities','My Activities','calendar'],['ceoReview','CEO Review','dashboard'],['skills','Skills','sliders'],['spocs','SPOCs','chat'],['monthlyClosures','Monthly Closures','calendar']];
   $('#nav').innerHTML = core.map(([key,label,ic])=>`<button class="nav-item" data-nav="${key}">${ico(ic,'sm')}<span>${label}</span></button>`).join('')+
     `<div class="nav-label">Data management</div>`+
     mods.filter(m=>!['employees','recruitmentClosures','commercialClosures'].includes(m.key)).map(m=>`<button class="nav-item" data-nav="${m.key}">${ico(m.icon,'sm')}<span>${esc(m.title)}</span><span class="count">${m.count}</span></button>`).join('');
   $('#nav').querySelectorAll('[data-nav]').forEach(b=> b.onclick=()=>{
     const k=b.dataset.nav;
     if(['dashboard','clients','revenue','resources','skills','spocs','monthlyClosures'].includes(k)) go({name:k});
+    else if(k==='resourceManagement') go({name:'resources'});
+    else if(['submissions','activities','ceoReview'].includes(k)) go({name:k});
     else go({name:'module',key:k});
   });
 }
@@ -193,7 +195,8 @@ function renderNav(){
 function setActiveNav(){
   document.querySelectorAll('.nav-item').forEach(b=>{
     const k=b.dataset.nav||b.dataset.route;
-    b.classList.toggle('active', (S.route.name==='module'&&k===S.route.key)||(S.route.name!=='module'&&k===S.route.name));
+    const routeKey = k==='resourceManagement'?'resources':k;
+    b.classList.toggle('active', (S.route.name==='module'&&k===S.route.key)||(S.route.name!=='module'&&routeKey===S.route.name));
   });
 }
 
@@ -201,6 +204,9 @@ function go(route){
   S.route=route; setActiveNav(); $('#sidebar').classList.remove('open');
   if(route.name!=='module') $('#globalSearch').value='';
   if(route.name==='dashboard') return showDashboard(true);
+  if(route.name==='submissions') return showSubmissions();
+  if(route.name==='activities') return showActivities();
+  if(route.name==='ceoReview') return showCEOReview();
   if(['revenue','resources','skills','spocs'].includes(route.name)) return showAnalytics(route.name);
   if(route.name==='monthlyClosures') return showMonthlyClosures();
   if(route.name==='clients') return showClients();
@@ -286,7 +292,7 @@ function openDashboardKpi(key){
 }
 
 async function showAnalytics(section){
-  const labels={revenue:'Revenue & Margin',resources:'Resources',skills:'Skills',spocs:'SPOCs'};
+  const labels={revenue:'Revenue & Margin',resources:'Resource Management',skills:'Skills',spocs:'SPOCs'};
   $('#pageTitle').textContent=labels[section]||'Revenue';
   $('#view').innerHTML='<div id="rvBox" class="rv"></div>';
   if(section==='revenue') S.rv.metric='revenue';
@@ -432,6 +438,127 @@ async function showModule(key, q, openRow){
   $('#csvBtn').onclick=exportCSV;
   renderTable();
   if(openRow){ openRecord(key, openRow); }
+}
+
+
+/* =====================================================================
+   REVENUE HUB 2.0 — SUBMISSIONS, MY ACTIVITIES & CEO REVIEW
+   ===================================================================== */
+const RH2 = { activities:[], submissions:null, activityPeriod:'all', activityQuery:'' };
+function dateISO(d){ const x=d||new Date(); return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,10); }
+function showSubmissions(){
+  $('#pageTitle').textContent='Submissions';
+  loading();
+  api('getSubmissions').then(data=>{
+    RH2.submissions=data;
+    if(!data.available){
+      $('#view').innerHTML=`<div class="mod-head"><div class="grow"><h2>Submissions</h2><p>Historical candidate submissions and interview feedback</p></div><span class="chip t-yellow">Data tab not found</span></div><div class="clay card"><h3>Google Sheet setup required</h3><p>The backend could not find <b>${esc(data.sheet)}</b>. Add the historical master data tab to the Google Spreadsheet connected to Revenue Hub, then refresh this page.</p></div>`;
+      return;
+    }
+    renderSubmissions();
+  }).catch(e=>{$('#view').innerHTML=emptyState(e.message||'Unable to load submissions','doc');});
+}
+function renderSubmissions(){
+  const d=RH2.submissions||{headers:[],rows:[]}, headers=d.headers||[], rows=d.rows||[];
+  const clientIx=headers.findIndex(h=>/^client$/i.test(h)), candIx=headers.findIndex(h=>/candidate name/i.test(h));
+  const clients=[...new Set(rows.map(r=>clientIx>=0?r.values[clientIx]:'').filter(Boolean))].sort();
+  $('#view').innerHTML=`
+    <div class="mod-head fade-in"><span class="clay-ico xl tone-blue" data-icon="doc"></span><div class="grow"><h2>Submissions & Feedback Tracker</h2><p>Historical candidate submissions · Source: ${esc(d.sheet||'Submissions - Master Data')}</p></div><button class="btn btn-ghost" id="subRefresh">↻ Refresh</button><button class="btn btn-ghost" id="subExport">↓ Export CSV</button></div>
+    <div class="kpis"><div class="clay kpi"><span class="kpi-label">Total submissions</span><span class="kpi-value">${rows.length}</span><span class="kpi-foot">Historical records loaded</span></div><div class="clay kpi"><span class="kpi-label">Clients</span><span class="kpi-value">${clients.length}</span><span class="kpi-foot">Distinct client names</span></div><div class="clay kpi"><span class="kpi-label">Candidates</span><span class="kpi-value">${new Set(rows.map(r=>candIx>=0?r.values[candIx]:'').filter(Boolean)).size}</span><span class="kpi-foot">Distinct candidate names</span></div></div>
+    <div class="toolbar"><label class="search-pill">⌕ <input id="subSearch" placeholder="Search candidate, requirement, SPOC…"></label><select class="select" id="subClient"><option value="">All clients</option>${clients.map(c=>`<option>${esc(c)}</option>`).join('')}</select><span class="sub">${rows.length} records</span></div>
+    <div class="clay table-card"><div class="table-scroll" id="subTable"></div></div>`;
+  const paint=()=>{
+    const q=($('#subSearch')?.value||'').toLowerCase(), client=$('#subClient')?.value||'';
+    const filtered=rows.filter(r=>(!client||r.values[clientIx]===client)&&(!q||r.values.join(' ').toLowerCase().includes(q)));
+    $('#subTable').innerHTML=filtered.length?`<table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${filtered.slice(0,500).map(r=>`<tr>${r.values.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table><div class="sub" style="padding:12px">Showing ${Math.min(filtered.length,500)} of ${filtered.length} matching records.</div>`:emptyState('No matching submissions','search');
+  };
+  $('#subSearch').oninput=paint; $('#subClient').onchange=paint; paint();
+  $('#subRefresh').onclick=showSubmissions;
+  $('#subExport').onclick=()=>downloadCSV(headers,rows.map(r=>r.values),'Revenue-Hub-Submissions.csv');
+}
+function downloadCSV(headers, rows, filename){
+  const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  const csv=[headers.map(q).join(','),...rows.map(r=>r.map(q).join(','))].join('\r\n');
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download=filename; a.click(); URL.revokeObjectURL(a.href);
+}
+async function showActivities(){
+  $('#pageTitle').textContent='My Activities';
+  loading();
+  try{ const d=await api('getActivities'); RH2.activities=d.rows||[]; renderActivities(); }
+  catch(e){ $('#view').innerHTML=emptyState(e.message||'Unable to load activities','calendar'); }
+}
+function renderActivities(){
+  const rows=RH2.activities||[], today=dateISO(new Date());
+  const period=RH2.activityPeriod, q=RH2.activityQuery.toLowerCase();
+  const filtered=rows.filter(r=>{
+    const dt=String(r['Activity Date']||'');
+    const d=new Date(dt), now=new Date(); const start=new Date(now); start.setHours(0,0,0,0);
+    if(period==='today' && dt!==today) return false;
+    if(period==='week'){ const day=(now.getDay()+6)%7; start.setDate(now.getDate()-day); const weekStart=dateISO(start); if(dt<weekStart) return false; }
+    if(period==='month' && !(d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear())) return false;
+    return !q||Object.values(r).join(' ').toLowerCase().includes(q);
+  });
+  const countToday=rows.filter(r=>r['Activity Date']===today).length;
+  const overdue=rows.filter(r=>r['Follow-up Date']&&r['Follow-up Date']<today&&!/complete|cancel/i.test(r.Status||'')).length;
+  $('#view').innerHTML=`
+    <div class="mod-head fade-in"><span class="clay-ico xl tone-mint" data-icon="calendar"></span><div class="grow"><h2>My Activities</h2><p>Your day-to-day work journal, commitments and follow-ups</p></div><button class="btn btn-mint" id="newActivity">＋ Log activity</button></div>
+    <div class="kpis"><div class="clay kpi"><span class="kpi-label">Activities today</span><span class="kpi-value">${countToday}</span><span class="kpi-foot">Recorded work entries</span></div><div class="clay kpi"><span class="kpi-label">Total history</span><span class="kpi-value">${rows.length}</span><span class="kpi-foot">All recorded activities</span></div><div class="clay kpi"><span class="kpi-label">Overdue follow-ups</span><span class="kpi-value">${overdue}</span><span class="kpi-foot">Based on follow-up dates</span></div></div>
+    <div class="toolbar"><div class="segmented"><button data-period="today" class="${period==='today'?'active':''}">Today</button><button data-period="week" class="${period==='week'?'active':''}">This week</button><button data-period="month" class="${period==='month'?'active':''}">This month</button><button data-period="all" class="${period==='all'?'active':''}">All history</button></div><label class="search-pill">⌕ <input id="activitySearch" placeholder="Search your activities…" value="${esc(RH2.activityQuery)}"></label></div>
+    <div class="clay table-card"><div class="table-scroll"><table><thead><tr><th>Date</th><th>Client</th><th>Category</th><th>Activity</th><th>Outcome</th><th>Next action</th><th>Follow-up</th><th>Status</th><th></th></tr></thead><tbody>${filtered.map(r=>`<tr><td>${esc(r['Activity Date'])}</td><td>${esc(r.Client)}</td><td>${esc(r.Category)}</td><td><b>${esc(r['Activity Title'])}</b><div class="sub">${esc(r.Description)}</div></td><td>${esc(r.Outcome)}</td><td>${esc(r['Next Action'])}</td><td>${esc(r['Follow-up Date'])}</td><td>${esc(r.Status)}</td><td><button class="btn btn-ghost btn-xs" data-edit-activity="${esc(r['Activity ID'])}">Edit</button></td></tr>`).join('')||`<tr><td colspan="9" class="sub" style="padding:28px;text-align:center">No activities found for this period. Log your first activity.</td></tr>`}</tbody></table></div></div>`;
+  $('#newActivity').onclick=()=>openActivityForm();
+  $('#activitySearch').oninput=e=>{RH2.activityQuery=e.target.value;renderActivities();const el=$('#activitySearch');el.focus();el.setSelectionRange(el.value.length,el.value.length);};
+  document.querySelectorAll('[data-period]').forEach(b=>b.onclick=()=>{RH2.activityPeriod=b.dataset.period;renderActivities();});
+  document.querySelectorAll('[data-edit-activity]').forEach(b=>b.onclick=()=>openActivityForm(rows.find(r=>r['Activity ID']===b.dataset.editActivity)));
+}
+function openActivityForm(record){
+  const r=record||{}, scrim=$('#scrim'), drawer=$('#drawer');
+  scrim.hidden=false; drawer.classList.add('open'); drawer.setAttribute('aria-hidden','false');
+  drawer.innerHTML=`<div class="drawer-head"><div><h2>${record?'Edit activity':'Log an activity'}</h2><p>Record what you worked on and any next action.</p></div><button class="icon-btn" id="closeActivity">✕</button></div>
+  <form id="activityForm" class="drawer-form">
+    <label>Activity date<input name="date" type="date" required value="${esc(r['Activity Date']||dateISO(new Date()))}"></label>
+    <label>Client<input name="client" placeholder="e.g. Broadcom" value="${esc(r.Client||'')}"></label>
+    <label>Category<select name="category"><option>Client Follow-up</option><option>Resource Management</option><option>Recruitment</option><option>Commercial</option><option>Delivery</option><option>PMO</option><option>Internal</option><option>Other</option></select></label>
+    <label>Activity title<input name="title" required placeholder="What did you do?" value="${esc(r['Activity Title']||'')}"></label>
+    <label>Description<textarea name="description" rows="3" placeholder="Discussion details…">${esc(r.Description||'')}</textarea></label>
+    <label>Outcome<textarea name="outcome" rows="2" placeholder="What was the result?">${esc(r.Outcome||'')}</textarea></label>
+    <label>Next action<input name="nextAction" placeholder="What needs to happen next?" value="${esc(r['Next Action']||'')}"></label>
+    <label>Follow-up date<input name="followUpDate" type="date" value="${esc(r['Follow-up Date']||'')}"></label>
+    <div class="form-actions"><button class="btn btn-ghost" type="button" id="cancelActivity">Cancel</button><button class="btn btn-mint" type="submit">Save activity</button></div>
+  </form>`;
+  const close=()=>{drawer.classList.remove('open');scrim.hidden=true;drawer.setAttribute('aria-hidden','true');};
+  $('#closeActivity').onclick=close; $('#cancelActivity').onclick=close; scrim.onclick=close;
+  const sel=$('[name="category"]'); sel.value=r.Category||'Other';
+  $('#activityForm').onsubmit=async e=>{
+    e.preventDefault(); const f=new FormData(e.target), payload={id:r['Activity ID']||'',date:f.get('date'),time:new Date().toLocaleTimeString(),client:f.get('client'),category:f.get('category'),title:f.get('title'),description:f.get('description'),outcome:f.get('outcome'),nextAction:f.get('nextAction'),followUpDate:f.get('followUpDate'),status:'Recorded',priority:'Medium',createdAt:r['Created At']||new Date().toISOString()};
+    try{await api('saveActivity',payload);close();toast('Activity saved');await showActivities();}
+    catch(err){toast(err.message||'Could not save activity','pink');}
+  };
+}
+async function showCEOReview(){
+  $('#pageTitle').textContent='CEO Review';
+  loading();
+  try{
+    const [emp,sub]=await Promise.all([api('getModuleData','employees'),api('getSubmissions')]);
+    const rows=emp.rows||[], cols=emp.columns||[];
+    const ix=name=>cols.findIndex(c=>String(c.name||'').toLowerCase()===name.toLowerCase());
+    const val=(r,n)=>{const i=ix(n);return i<0?'':r.d[i];};
+    const active=rows.filter(r=>/active|^np$/i.test(String(val(r,'Status'))));
+    const clients=[...new Set(active.map(r=>val(r,'Client')).filter(Boolean))];
+    $('#view').innerHTML=`
+      <div class="mod-head"><span class="clay-ico xl tone-lavender" data-icon="dashboard"></span><div class="grow"><h2>CEO Review & Management Meeting</h2><p>Weekly operating review and monthly P&L / OKR agenda</p></div><button class="btn btn-ghost" id="ceoRefresh">↻ Refresh</button></div>
+      <div class="grid">
+       <div class="clay card span-6"><div class="card-h"><h3>Weekly Review</h3><span class="chip t-blue">50 minutes</span></div>
+        <div class="review-item"><b>Resource – 10 mins</b><p>Deployed resources: performance & attrition; onboarding and extensions in next 30–60 days; offboarding; agreed rate changes and pass-through costs.</p><button class="btn btn-ghost btn-xs" data-goto="resources">Open Resource Management</button></div>
+        <div class="review-item"><b>Win & Loss – 15 mins</b><p>Requirements analysis: past, current and upcoming.</p><button class="btn btn-ghost btn-xs" data-goto="submissions">Open Submissions</button></div>
+        <div class="review-item"><b>Account Mining & Growth – 15 mins</b><p>Client organisation mapping by BU and headcount; POD / solution opportunities; pipeline leads; CEO reference notes.</p><button class="btn btn-ghost btn-xs" data-goto="clients">Open Clients</button></div>
+        <div class="review-item"><b>P&L – 10 mins</b><p>Net contribution per client; resources billed vs target margin; bench cost.</p><button class="btn btn-ghost btn-xs" data-goto="revenue">Open Revenue & Margin</button></div>
+       </div>
+       <div class="clay card span-6"><div class="card-h"><h3>Monthly Review – First Monday</h3></div><div class="review-item"><b>P&L Review</b><p>Net contribution by client, BU and location; attrition; bench cost; below-target margins; lowest-margin resources; revenue trends.</p></div><div class="review-item"><b>OKR Review</b><p>Assigned targets vs achievements.</p></div><div class="sub">Current data snapshot</div><div class="mini-kpis"><div><b>${active.length}</b><span>Active + NP resources</span></div><div><b>${clients.length}</b><span>Clients represented</span></div><div><b>${sub.total||0}</b><span>Submission records</span></div></div><p class="sub">P&L and billed-vs-target figures must be connected to verified billing / cost sources before being reported as actuals.</p></div>
+      </div>
+      <div class="clay card"><div class="card-h"><h3>Meeting notes & commitments</h3><span class="chip t-lavender">Initial release</span></div><p>Use My Activities to record CEO discussions, decisions, owners and follow-up dates. A dedicated meeting-minutes register will be added in a later release.</p><button class="btn btn-mint" id="openActivities">＋ Record meeting action in My Activities</button></div>`;
+    $('#ceoRefresh').onclick=showCEOReview; $('#openActivities').onclick=()=>go({name:'activities'});
+    document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>go({name:b.dataset.goto}));
+  }catch(e){$('#view').innerHTML=emptyState(e.message||'Unable to prepare CEO review','dashboard');}
 }
 
 function prep(m){
